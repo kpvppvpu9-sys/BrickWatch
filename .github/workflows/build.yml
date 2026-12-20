@@ -1,0 +1,456 @@
+name: Brick Watch APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Create game
+        run: |
+          mkdir -p app/src/main/java/game/brickwatch
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'BrickWatch'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2'
+          }
+
+          android {
+              namespace 'game.brickwatch'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'game.brickwatch'
+                  minSdk 21
+                  targetSdk 27
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.VIBRATE"/>
+              <application
+                  android:label="Кирпичики"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/game/brickwatch/MainActivity.java <<'EOF'
+          package game.brickwatch;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.os.Vibrator;
+          import android.graphics.*;
+          import android.view.*;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          public class MainActivity extends Activity {
+              Game game;
+
+              @Override
+              public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  game = new Game(this);
+                  setContentView(game);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean focus) {
+                  super.onWindowFocusChanged(focus);
+                  if (focus) {
+                      getWindow().getDecorView()
+                          .setSystemUiVisibility(5894);
+                  } else if (game != null) {
+                      game.pause();
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  game.pause();
+              }
+
+              static class Game extends View {
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  SharedPreferences prefs;
+                  Vibrator vibrator;
+
+                  boolean[][] bricks = new boolean[5][8];
+
+                  int[] colors = {
+                      0xFFFF405C,
+                      0xFFFF9138,
+                      0xFFFFDA40,
+                      0xFF32E894,
+                      0xFF36A8FF
+                  };
+
+                  float x, y, vx, vy;
+                  float paddle = 200;
+                  float radius = 6;
+                  float half = 42;
+                  int score = 0;
+                  int lives = 3;
+                  int level = 1;
+                  int best;
+                  int remaining;
+
+                  boolean running = false;
+                  boolean paused = false;
+                  boolean over = false;
+                  boolean served = false;
+
+                  long lastTime;
+
+                  Game(Context c) {
+                      super(c);
+                      prefs = c.getSharedPreferences("game", 0);
+                      best = prefs.getInt("record", 0);
+                      vibrator = (Vibrator)c.getSystemService(
+                          Context.VIBRATOR_SERVICE);
+                      setBackgroundColor(Color.BLACK);
+                      newLevel();
+                  }
+
+                  void newLevel() {
+                      remaining = 40;
+                      for (int i=0; i<5; i++)
+                          for (int j=0; j<8; j++)
+                              bricks[i][j] = true;
+
+                      half = Math.max(29, 43-level);
+                      resetBall();
+                  }
+
+                  void resetBall() {
+                      paddle = 200;
+                      x = 200;
+                      y = 340;
+                      vx = 0.55f;
+                      vy = -0.835f;
+                      running = false;
+                      served = false;
+                      setKeepScreenOn(false);
+                  }
+
+                  void restart() {
+                      score = 0;
+                      lives = 3;
+                      level = 1;
+                      over = false;
+                      paused = false;
+                      newLevel();
+                  }
+
+                  void pause() {
+                      if (running) {
+                          running = false;
+                          paused = true;
+                          setKeepScreenOn(false);
+                          invalidate();
+                      }
+                  }
+
+                  void start() {
+                      paused = false;
+                      running = true;
+                      served = true;
+                      lastTime = System.nanoTime();
+                      setKeepScreenOn(true);
+                      invalidate();
+                  }
+
+                  void vibrate(int ms) {
+                      if (vibrator != null && vibrator.hasVibrator())
+                          vibrator.vibrate(ms);
+                  }
+
+                  void update(float dt) {
+                      float speed = Math.min(365, 175 + level*15);
+                      float oldX = x;
+                      float oldY = y;
+
+                      x += vx * speed * dt;
+                      y += vy * speed * dt;
+
+                      if (x < radius) {
+                          x = radius;
+                          vx = Math.abs(vx);
+                      }
+
+                      if (x > 400-radius) {
+                          x = 400-radius;
+                          vx = -Math.abs(vx);
+                      }
+
+                      if (y < 41+radius) {
+                          y = 41+radius;
+                          vy = Math.abs(vy);
+                      }
+
+                      if (vy > 0 && oldY+radius <= 350
+                          && y+radius >= 350
+                          && Math.abs(x-paddle) <= half+radius) {
+
+                          y = 350-radius;
+                          vx = Math.max(-0.88f,
+                              Math.min(0.88f,
+                              (x-paddle)/half*0.86f));
+
+                          vy = -(float)Math.sqrt(1-vx*vx);
+                      }
+
+                      if (y > 410) {
+                          lives--;
+                          vibrate(80);
+                          resetBall();
+
+                          if (lives <= 0)
+                              over = true;
+
+                          return;
+                      }
+
+                      for (int i=0; i<5; i++) {
+                          for (int j=0; j<8; j++) {
+                              if (!bricks[i][j]) continue;
+
+                              float l = 10+j*48;
+                              float t = 55+i*24;
+                              float r = l+44;
+                              float b = t+20;
+
+                              if (x+radius >= l && x-radius <= r
+                                  && y+radius >= t && y-radius <= b) {
+
+                                  bricks[i][j] = false;
+                                  remaining--;
+
+                                  if (oldX+radius <= l ||
+                                      oldX-radius >= r) {
+                                      vx = -vx;
+                                      x = oldX;
+                                  } else {
+                                      vy = -vy;
+                                      y = oldY;
+                                  }
+
+                                  score += (5-i)*10;
+                                  vibrate(10);
+
+                                  if (score > best) {
+                                      best = score;
+                                      prefs.edit().putInt(
+                                          "record", best).apply();
+                                  }
+
+                                  if (remaining == 0) {
+                                      level++;
+                                      newLevel();
+                                  }
+                                  return;
+                              }
+                          }
+                      }
+                  }
+
+                  void text(Canvas c, String s, float xx,
+                            float yy, float size, int color) {
+                      p.setTextSize(size);
+                      p.setColor(color);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTypeface(Typeface.DEFAULT_BOLD);
+                      c.drawText(s, xx, yy, p);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      super.onDraw(c);
+
+                      if (running) {
+                          long now = System.nanoTime();
+                          float dt = Math.min(0.04f,
+                              (now-lastTime)/1000000000f);
+                          lastTime = now;
+
+                          for (int n=0; n<4 && running; n++)
+                              update(dt/4);
+                      }
+
+                      c.save();
+                      c.scale(getWidth()/400f, getHeight()/400f);
+
+                      c.drawColor(Color.BLACK);
+
+                      text(c, ""+score, 72, 31, 23,
+                          Color.WHITE);
+
+                      text(c, "УР. "+level, 190, 30, 19,
+                          0xFF68DFFF);
+
+                      for (int i=0; i<lives; i++)
+                          text(c, "♥", 267+i*23, 31, 23,
+                              0xFFFF385B);
+
+                      p.setColor(0xFFFFFFFF);
+                      c.drawRoundRect(350,13,357,32,2,2,p);
+                      c.drawRoundRect(363,13,370,32,2,2,p);
+
+                      for (int i=0; i<5; i++) {
+                          for (int j=0; j<8; j++) {
+                              if (!bricks[i][j]) continue;
+
+                              float l = 10+j*48;
+                              float t = 55+i*24;
+
+                              p.setColor(colors[i]);
+                              c.drawRoundRect(
+                                  l,t,l+44,t+20,5,5,p);
+
+                              p.setColor(0x55FFFFFF);
+                              c.drawRoundRect(
+                                  l+3,t+2,l+41,t+5,2,2,p);
+                          }
+                      }
+
+                      p.setColor(0x4439DFFF);
+                      c.drawCircle(x,y,10,p);
+
+                      p.setColor(Color.WHITE);
+                      c.drawCircle(x,y,radius,p);
+
+                      p.setColor(0xFF00D9FF);
+                      c.drawRoundRect(
+                          paddle-half,350,
+                          paddle+half,363,7,7,p);
+
+                      p.setColor(0xFFFFFFFF);
+                      c.drawRoundRect(
+                          paddle-half+5,351,
+                          paddle+half-5,354,2,2,p);
+
+                      if (!running) {
+                          p.setColor(0xDD101722);
+                          c.drawRoundRect(
+                              43,193,357,312,20,20,p);
+
+                          String title = over ? "ИГРА ОКОНЧЕНА"
+                              : paused ? "ПАУЗА"
+                              : "УРОВЕНЬ "+level;
+
+                          text(c,title,200,229,25,
+                              0xFF48E5FF);
+
+                          text(c,"Рекорд: "+best,200,261,20,
+                              0xFFFFDA40);
+
+                          text(c,over ? "Нажми — заново"
+                              : paused ? "Продолжить"
+                              : "Нажми для старта",
+                              200,293,20,Color.WHITE);
+                      }
+
+                      c.restore();
+
+                      if (running)
+                          postInvalidateOnAnimation();
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      float tx = e.getX()*400f/getWidth();
+                      float ty = e.getY()*400f/getHeight();
+
+                      if (e.getActionMasked()
+                          == MotionEvent.ACTION_DOWN) {
+
+                          if (tx > 325 && ty < 55 && running) {
+                              pause();
+                              return true;
+                          }
+
+                          if (over) {
+                              restart();
+                              invalidate();
+                              return true;
+                          }
+
+                          if (!running) {
+                              start();
+                              return true;
+                          }
+                      }
+
+                      if (running &&
+                          (e.getActionMasked()==MotionEvent.ACTION_MOVE
+                          || e.getActionMasked()==MotionEvent.ACTION_DOWN)) {
+
+                          paddle = Math.max(half,
+                              Math.min(400-half,tx));
+                      }
+
+                      invalidate();
+                      return true;
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk BrickWatch.apk
+
+      - name: Download APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BrickWatch
+          path: BrickWatch.apk
